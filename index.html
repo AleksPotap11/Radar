@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Радар-будильник</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#121212">
+<style>
+body{font-family:sans-serif;background:#121212;color:#f0f0f0;margin:0;padding:15px;display:flex;flex-direction:column;align-items:center}
+.card{background:#1e1e1e;border-radius:14px;padding:16px;width:100%;max-width:400px;box-sizing:border-box;margin-bottom:12px}
+h1{font-size:19px;margin:0 0 12px;text-align:center}
+h2{font-size:15px;margin:0 0 10px;color:#9ec5fe}
+.st{padding:15px;border-radius:10px;text-align:center;font-size:18px;font-weight:bold;margin-bottom:10px;background:#2c2c2c}
+.st-idle{background:#2c2c2c;color:#aaa}
+.st-delay{background:#664d03;color:#ffda6a}
+.st-armed{background:#0f5132;color:#75b798}
+.st-alarm{background:#842029;color:#ea868f;animation:bl .7s infinite}
+@keyframes bl{50%{opacity:.5}}
+button{width:100%;padding:14px;border:none;border-radius:10px;font-size:16px;font-weight:bold;margin-bottom:8px;cursor:pointer}
+.b-conn{background:#0d6efd;color:#fff}
+.b-arm{background:#198754;color:#fff}
+.b-dis{background:#dc3545;color:#fff}
+.b-tst{background:#495057;color:#fff;font-size:14px;padding:11px}
+button:disabled{opacity:.4}
+label{display:block;margin-bottom:5px;font-size:14px;color:#ccc}
+input[type=range]{width:100%;margin-bottom:14px}
+.row{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;font-size:14px}
+.row:last-child{margin-bottom:0}
+input[type=checkbox]{width:22px;height:22px}
+.info{font-size:14px;font-weight:bold;color:#9ec5fe;text-align:center;margin-top:6px}
+.warn{color:#ffda6a}
+</style>
+</head>
+<body>
+<div class="card">
+<h1>Авто-будильник (Умный радар)</h1>
+<button id="bC" class="b-conn" onclick="conn()">Подключиться по Bluetooth</button>
+<div id="stB" class="st st-idle">Не подключено</div>
+<div id="dInf" class="info">Ожидание запуска...</div>
+</div>
+<div class="card">
+<button id="bA" class="b-arm" onclick="cmd('ARM')" disabled>Включить охрану (5 сек)</button>
+<button id="bD" class="b-dis" onclick="cmd('DISARM')" disabled>Выключить / Сброс тревоги</button>
+</div>
+<div class="card">
+<h2>Активные режимы и фильтры:</h2>
+<div class="row"><span>1. Таймер непрерывного движения</span><input type="checkbox" id="cTim" checked onchange="setRule('R_TIM',this.checked)" disabled></div>
+<div class="row"><span>2. Резкий уход цели вперёд</span><input type="checkbox" id="cExt" checked onchange="setRule('R_EXT',this.checked)" disabled></div>
+<div class="row"><span>3. Фильтр скорости (Доплер)</span><input type="checkbox" id="cSpd" checked onchange="setRule('R_SPD',this.checked)" disabled></div>
+<div class="row"><span>Пищалка на корпусе</span><input type="checkbox" id="cBuz" checked onchange="setBuz(this.checked)" disabled></div>
+</div>
+<div class="card">
+<label>Таймер непрерывного движения: <b id="vTim">2.0 сек</b></label>
+<input type="range" id="sTim" min="5" max="100" step="5" value="20" oninput="vTim.innerText=(this.value*.1).toFixed(1)+' сек'" onchange="setVal('TIME',this.value)" disabled>
+<label>Мёртвая зона спереди: <b id="vMin">0.8 м</b></label>
+<input type="range" id="sMin" min="0.4" max="2.5" step="0.1" value="0.8" oninput="vMin.innerText=parseFloat(this.value).toFixed(1)+' м'" onchange="setVal('MIND',Math.round(this.value*1000))" disabled>
+<label>Максимальная дальность: <b id="vMax">4.5 м</b></label>
+<input type="range" id="sMax" min="1.5" max="8.0" step="0.5" value="4.5" oninput="vMax.innerText=parseFloat(this.value).toFixed(1)+' м'" onchange="setVal('MAXD',Math.round(this.value*1000))" disabled>
+<label>Ширина коридора: <b id="vCor">±40 см</b></label>
+<input type="range" id="sCor" min="20" max="120" step="5" value="40" oninput="vCor.innerText='±'+this.value+' см'" onchange="setVal('CORR',this.value*10)" disabled>
+</div>
+<div class="card">
+<label>Мелодия тревоги (MP3/WAV):</label>
+<input type="file" accept="audio/*" onchange="loadF(this)" style="width:100%;margin-bottom:10px;color:#ccc">
+<button class="b-tst" onclick="tst()">Проверить / Остановить звук</button>
+</div>
+<audio id="aud" loop></audio>
+<script>
+const SU='4fafc201-1fb5-459e-8fcc-c5c9c331914b',CU='beb5483e-36e1-4688-b7f5-ea07361b26a8';
+let ch=null,ctx=null,sInt=null,play=false,cust=false,wl=null;
+const aud=document.getElementById('aud'),dInf=document.getElementById('dInf');
+
+function saveUI(){
+  const cfg={
+    tim:sTim.value, min:sMin.value, max:sMax.value, cor:sCor.value,
+    cTim:cTim.checked, cExt:cExt.checked, cSpd:cSpd.checked, cBuz:cBuz.checked
+  };
+  try{localStorage.setItem('radar_ui_cfg',JSON.stringify(cfg));}catch(e){}
+}
+
+function loadUI(){
+  try{
+    const raw=localStorage.getItem('radar_ui_cfg');
+    if(!raw)return;
+    const c=JSON.parse(raw);
+    if(c.tim){sTim.value=c.tim;vTim.innerText=(c.tim*.1).toFixed(1)+' сек';}
+    if(c.min){sMin.value=c.min;vMin.innerText=parseFloat(c.min).toFixed(1)+' м';}
+    if(c.max){sMax.value=c.max;vMax.innerText=parseFloat(c.max).toFixed(1)+' м';}
+    if(c.cor){sCor.value=c.cor;vCor.innerText='±'+c.cor+' см';}
+    if(typeof c.cTim==='boolean')cTim.checked=c.cTim;
+    if(typeof c.cExt==='boolean')cExt.checked=c.cExt;
+    if(typeof c.cSpd==='boolean')cSpd.checked=c.cSpd;
+    if(typeof c.cBuz==='boolean')cBuz.checked=c.cBuz;
+  }catch(e){}
+}
+loadUI();
+
+function setVal(prefix,val){saveUI();cmd(prefix+':'+val);}
+function setRule(prefix,checked){saveUI();cmd(prefix+':'+(checked?'1':'0'));}
+function setBuz(checked){saveUI();cmd(checked?'MUTE:0':'MUTE:1');}
+
+async function keepAwake(){try{if('wakeLock'in navigator&&!wl){wl=await navigator.wakeLock.request('screen');wl.addEventListener('release',()=>wl=null)}}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')keepAwake()});
+function loadF(el){if(el.files&&el.files[0]){aud.src=URL.createObjectURL(el.files[0]);cust=true}}
+function unlk(){keepAwake();if(!ctx)ctx=new(window.AudioContext||window.webkitAudioContext)();if(ctx.state==='suspended')ctx.resume();if(cust)aud.play().then(()=>{aud.pause();aud.currentTime=0}).catch(()=>{})}
+function pAl(){if(play)return;play=true;if(cust){aud.currentTime=0;aud.play().catch(()=>{})}else{if(!ctx)ctx=new(window.AudioContext||window.webkitAudioContext)();sInt=setInterval(()=>{let o=ctx.createOscillator(),g=ctx.createGain();o.type='sawtooth';o.frequency.setValueAtTime(880,ctx.currentTime);o.frequency.linearRampToValueAtTime(1400,ctx.currentTime+.25);g.gain.setValueAtTime(.6,ctx.currentTime);o.connect(g);g.connect(ctx.destination);o.start();o.stop(ctx.currentTime+.3)},400)}}
+function sAl(){play=false;aud.pause();aud.currentTime=0;if(sInt){clearInterval(sInt);sInt=null}}
+function tst(){unlk();play?sAl():pAl()}
+function dis(s){['bA','bD','cTim','cExt','cSpd','cBuz','sTim','sMin','sMax','sCor'].forEach(id=>document.getElementById(id).disabled=s)}
+function setSt(c,t){let b=document.getElementById('stB');b.className='st '+c;b.innerText=t}
+
+async function conn(){
+unlk();
+try{
+if(!navigator.bluetooth){alert('Откройте через Google Chrome');return}
+const dev=await navigator.bluetooth.requestDevice({filters:[{name:'QueueAlarm_ESP32'}],optionalServices:[SU]});
+dev.addEventListener('gattserverdisconnected',()=>{setSt('st-idle','Связь потеряна');bC.innerText='Переподключиться';bC.disabled=false;dis(true)});
+const srv=await dev.gatt.connect(),svc=await srv.getPrimaryService(SU);
+ch=await svc.getCharacteristic(CU);
+await ch.startNotifications();
+ch.addEventListener('characteristicvaluechanged',e=>{
+let v=new TextDecoder().decode(e.target.value);
+if(v==='STATE:IDLE'){setSt('st-idle','Ожидание (Выключен)');dInf.className='info';dInf.innerText='Ожидание запуска...';sAl()}
+else if(v==='STATE:DELAY'){setSt('st-delay','Подготовка: ждём 5 сек...');dInf.className='info';dInf.innerText='Уберите руку от датчика'}
+else if(v==='STATE:ARMED'){setSt('st-armed','НА ОХРАНЕ (Контроль активен)');dInf.className='info';dInf.innerText='Впереди спокойно (движения нет)'}
+else if(v==='STATE:ALARM'){setSt('st-alarm','ТРЕВОГА! МАШИНА ПОЕХАЛА!');pAl()}
+else if(v.startsWith('LIVE:')){
+let p=v.split(':'),cur=parseInt(p[1]),pct=parseInt(p[2]),spd=parseInt(p[3]||0);
+if(cur>0){
+let kmh=(spd*0.036).toFixed(1);
+dInf.className='info warn';
+dInf.innerText='Цель: '+(cur/1000).toFixed(2)+' м | '+kmh+' км/ч ('+pct+'%)';
+}else{
+dInf.className='info';
+dInf.innerText='Впереди спокойно (движения нет)';
+}
+}
+else if(v.startsWith('CFG:')){
+let p=v.split(':');
+if(p.length>=9){
+let minM=(parseInt(p[1])/1000).toFixed(1),maxM=(parseInt(p[2])/1000).toFixed(1);
+let tim=parseInt(p[3]),corCm=Math.round(parseInt(p[4])/10);
+sMin.value=minM;vMin.innerText=minM+' м';
+sMax.value=maxM;vMax.innerText=maxM+' м';
+sTim.value=tim;vTim.innerText=(tim*.1).toFixed(1)+' сек';
+sCor.value=corCm;vCor.innerText='±'+corCm+' см';
+cBuz.checked=(p[5]==='0');
+cTim.checked=(p[6]==='1');
+cExt.checked=(p[7]==='1');
+cSpd.checked=(p[8]==='1');
+saveUI();
+}
+}
+});
+bC.innerText='Подключено: QueueAlarm_ESP32';bC.disabled=true;dis(false);setSt('st-idle','Ожидание (Выключен)');
+await new Promise(r=>setTimeout(r,250));
+cmd('SYNC');
+}catch(e){alert('Ошибка: '+e)}
+}
+async function cmd(c){unlk();if(!ch)return;if(c==='DISARM')sAl();await ch.writeValue(new TextEncoder().encode(c))}
+if('serviceWorker'in navigator){navigator.serviceWorker.register('./sw.js').catch(()=>{});}
+</script>
+</body>
+</html>
